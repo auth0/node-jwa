@@ -93,6 +93,15 @@ For the HMAC algorithm, `secretOrPublicKey` should be a string or a
 buffer. For ECDSA and RSA, the value should be a string represented a
 PEM encoded **public** key.
 
+## Callbacks
+
+`sign(input, key, callback)` and `verify(input, signature, key, callback)`
+run asynchronously when given a trailing callback, called as
+`callback(err, result)`. For RSA, RSA-PSS and ECDSA the work runs on the
+libuv thread pool (Node >= 15.12; older versions run the sync work and defer the callback). HMAC and `none` have no async
+crypto primitive, so their callback is simply deferred. Invalid keys are
+passed to the callback instead of thrown.
+
 
 # Example
 
