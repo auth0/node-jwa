@@ -12,7 +12,7 @@ var supportsKeyObjects = typeof crypto.createPublicKey === 'function';
 var supportsOneShotSign = typeof crypto.sign === 'function';
 if (supportsKeyObjects) {
   MSG_INVALID_VERIFIER_KEY += ' or a KeyObject';
-  MSG_INVALID_SECRET += 'or a KeyObject';
+  MSG_INVALID_SECRET += ' or a KeyObject';
 }
 
 function checkIsPublicKey(key) {
