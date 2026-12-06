@@ -21,6 +21,9 @@ PS512 | RSASSA-PSS using SHA-512 hash algorithm
 ES256 | ECDSA using P-256 curve and SHA-256 hash algorithm
 ES384 | ECDSA using P-384 curve and SHA-384 hash algorithm
 ES512 | ECDSA using P-521 curve and SHA-512 hash algorithm
+ML-DSA-44 | ML-DSA-44 post-quantum signature (FIPS 204, RFC 9964); needs Node.js 24.6 or later
+ML-DSA-65 | ML-DSA-65 post-quantum signature (FIPS 204, RFC 9964); needs Node.js 24.6 or later
+ML-DSA-87 | ML-DSA-87 post-quantum signature (FIPS 204, RFC 9964); needs Node.js 24.6 or later
 none | No digital signature or MAC value included
 
 Please note that PS* only works on Node 6.12+ (excluding 7.x).
