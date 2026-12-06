@@ -532,3 +532,46 @@ if (semver.satisfies(nodeVersion, '^6.12.0 || >=8.0.0')) {
     t.end();
   });
 }
+
+// ML-DSA (RFC 9964), on Node.js versions that have ML-DSA keys.
+var hasMlDsa = (function () { try { crypto.generateKeyPairSync('ml-dsa-44'); return true; } catch (e) { return false; } })();
+if (hasMlDsa) {
+  ['44', '65', '87'].forEach(function (level) {
+    var alg = 'ML-DSA-' + level;
+    var pair = crypto.generateKeyPairSync('ml-dsa-' + level);
+    var other = crypto.generateKeyPairSync('ml-dsa-' + level);
+
+    test('jwa: ' + alg + ' signing, verifying', function (t) {
+      var algo = jwa(alg);
+      var input = 'eugene mirman';
+      var sig = algo.sign(input, pair.privateKey);
+      t.ok(/^[A-Za-z0-9_-]+$/.test(sig), 'signature is base64url without padding');
+      t.ok(algo.verify(input, sig, pair.publicKey), 'should verify');
+      t.notOk(algo.verify(input + '!', sig, pair.publicKey), 'should not verify changed input');
+      t.notOk(algo.verify(input, sig, other.publicKey), 'should not verify with another key');
+      t.end();
+    });
+
+    test('jwa: ' + alg + ' with PEM strings and buffers', function (t) {
+      var algo = jwa(alg);
+      var priv = pair.privateKey.export({ type: 'pkcs8', format: 'pem' });
+      var pub = pair.publicKey.export({ type: 'spki', format: 'pem' });
+      var sig = algo.sign({ a: [1, 2] }, priv);
+      t.ok(algo.verify({ a: [1, 2] }, sig, pub), 'should verify with a PEM string');
+      t.ok(algo.verify({ a: [1, 2] }, sig, Buffer.from(pub)), 'should verify with a PEM buffer');
+      t.end();
+    });
+  });
+
+  test('jwa: ML-DSA refuses keys of another type or variant', function (t) {
+    var algo = jwa('ML-DSA-65');
+    var mldsa44 = crypto.generateKeyPairSync('ml-dsa-44');
+    t.throws(function () { algo.sign('x', rsaPrivateKey); }, /ml-dsa-65 key/, 'RSA private key refused');
+    t.throws(function () { algo.sign('x', mldsa44.privateKey); }, /ml-dsa-65 key, got ml-dsa-44/, 'other ML-DSA variant refused');
+    var sig = jwa('ML-DSA-44').sign('x', mldsa44.privateKey);
+    t.throws(function () { algo.verify('x', sig, mldsa44.publicKey); }, /ml-dsa-65 key/, 'other variant refused for verifying');
+    t.throws(function () { algo.verify('x', sig, rsaPublicKey); }, /ml-dsa-65 key/, 'RSA public key refused for verifying');
+    t.throws(function () { jwa('RS256').verify('x', sig, mldsa44.publicKey); }, 'an ML-DSA key is not accepted for RS256');
+    t.end();
+  });
+}
