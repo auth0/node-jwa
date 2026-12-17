@@ -253,6 +253,65 @@ function createNoneVerifier() {
   }
 }
 
+function asyncKeyOptions(key, algo) {
+  var options = isKeyOptions(key) ? Object.assign({}, key) : { key: key };
+  if (algo === 'ps') {
+    options.padding = crypto.constants.RSA_PKCS1_PSS_PADDING;
+    options.saltLength = crypto.constants.RSA_PSS_SALTLEN_DIGEST;
+  }
+  return options;
+}
+
+// Callback-based crypto.sign/verify run on the libuv thread pool. Older Node
+// ignores the callback, so there we fall back to deferred sync work.
+var nodeVersion = process.versions.node.split('.').map(Number);
+var supportsAsyncSign = nodeVersion[0] > 15 || (nodeVersion[0] === 15 && nodeVersion[1] >= 12);
+
+function createAsyncKeySigner(algo, bits) {
+  return function signAsync(thing, privateKey, done) {
+    checkIsPrivateKey(privateKey);
+    thing = normalizeInput(thing);
+    crypto.sign('sha' + bits, Buffer.from(thing), asyncKeyOptions(privateKey, algo), function (err, sig) {
+      if (err) return done(err);
+      try {
+        sig = fromBase64(sig.toString('base64'));
+        // Same DER <-> JOSE conversion as sync, so key/algorithm mismatches fail alike.
+        if (algo === 'es') sig = formatEcdsa.derToJose(sig, 'ES' + bits);
+      } catch (e) {
+        return done(e);
+      }
+      done(null, sig);
+    });
+  };
+}
+
+function createAsyncKeyVerifier(algo, bits) {
+  return function verifyAsync(thing, signature, publicKey, done) {
+    checkIsPublicKey(publicKey);
+    thing = normalizeInput(thing);
+    var sig = algo === 'es' ? formatEcdsa.joseToDer(signature, 'ES' + bits) : Buffer.from(toBase64(signature), 'base64');
+    crypto.verify('sha' + bits, Buffer.from(thing), asyncKeyOptions(publicKey, algo), sig, done);
+  };
+}
+
+// If the last argument is a function, call it as callback(err, result) using
+// `async` (or the deferred sync result when there is none); otherwise return
+// the sync result.
+function withCallback(sync, async) {
+  return function () {
+    var cb = arguments[arguments.length - 1];
+    if (typeof cb !== 'function') return sync.apply(null, arguments);
+    var args = [].slice.call(arguments, 0, -1);
+    function done(err, result) { process.nextTick(cb, err, result); }
+    try {
+      if (async) return async.apply(null, args.concat(done));
+      done(null, sync.apply(null, args));
+    } catch (e) {
+      done(e);
+    }
+  };
+}
+
 module.exports = function jwa(algorithm) {
   var signerFactories = {
     hs: createHmacSigner,
@@ -274,8 +333,12 @@ module.exports = function jwa(algorithm) {
   var algo = (match[1] || match[3]).toLowerCase();
   var bits = match[2];
 
+  var isKeyAlgo = algo === 'rs' || algo === 'ps' || algo === 'es';
+  var sign = signerFactories[algo](bits);
+  var verify = verifierFactories[algo](bits);
+
   return {
-    sign: signerFactories[algo](bits),
-    verify: verifierFactories[algo](bits),
+    sign: withCallback(sign, isKeyAlgo && supportsAsyncSign && createAsyncKeySigner(algo, bits)),
+    verify: withCallback(verify, isKeyAlgo && supportsAsyncSign && createAsyncKeyVerifier(algo, bits)),
   }
 };

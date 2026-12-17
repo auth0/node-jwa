@@ -532,3 +532,73 @@ if (semver.satisfies(nodeVersion, '^6.12.0 || >=8.0.0')) {
     t.end();
   });
 }
+
+function call(fn) {
+  const args = [].slice.call(arguments, 1);
+  return new Promise(function (resolve, reject) {
+    args.push(function (err, res) { err ? reject(err) : resolve(res); });
+    fn.apply(null, args);
+  });
+}
+
+test('callback signing, verifying', async function (t) {
+  const input = 'eugene mirman';
+  const cases = [];
+  BIT_DEPTHS.forEach(function (bits) {
+    cases.push(['HS' + bits, 'shhhhhhhhhh', 'shhhhhhhhhh', 'incorrect']);
+    cases.push(['RS' + bits, rsaPrivateKey, rsaPublicKey, rsaWrongPublicKey]);
+    cases.push(['PS' + bits, rsaPrivateKey, rsaPublicKey, rsaWrongPublicKey]);
+    cases.push(['ES' + bits, ecdsaPrivateKey[bits], ecdsaPublicKey[bits], ecdsaWrongPublicKey[bits]]);
+  });
+  cases.push(['PS256', { key: rsaPrivateKeyWithPassphrase, passphrase: 'test_pass' }, rsaPublicKeyWithPassphrase, rsaWrongPublicKey]);
+
+  for (const [name, priv, pub, wrong] of cases) {
+    const algo = jwa(name);
+    const sig = await call(algo.sign, input, priv);
+    t.ok(await call(algo.verify, input, sig, pub), name + ' should verify');
+    t.notOk(await call(algo.verify, input, sig, wrong), name + ' should not verify with wrong key');
+    t.notOk(await call(algo.verify, 'other', sig, pub), name + ' should not verify other input');
+    if (/^(HS|RS)/.test(name)) { // PSS and ECDSA signatures are randomized
+      t.equal(sig, algo.sign(input, priv), name + ' matches sync sign');
+    }
+    t.ok(algo.verify(input, sig, pub), name + ' callback sig verifies sync');
+    t.ok(await call(algo.verify, input, algo.sign(input, priv), pub), name + ' sync sig verifies via callback');
+  }
+
+  const none = jwa('none');
+  t.equal(await call(none.sign, 'x'), '');
+  t.ok(await call(none.verify, 'x', ''));
+
+  try {
+    await call(jwa('RS256').sign, input, 123);
+    t.fail('should pass error to callback');
+  } catch (e) {
+    t.ok(e instanceof TypeError, 'invalid key goes to callback');
+  }
+  t.end();
+});
+
+function rejects(t, promise, msg) {
+  return promise.then(function () { t.fail(msg); }, function () { t.pass(msg); });
+}
+
+test('ES callback verify/sign reject key and signature mismatches like sync', async function (t) {
+  const rsaSig = jwa('RS256').sign('x', rsaPrivateKey);
+  t.throws(() => jwa('ES256').verify('x', rsaSig, rsaPublicKey), 'sync throws');
+  await rejects(t, call(jwa('ES256').verify, 'x', rsaSig, rsaPublicKey), 'RSA sig under ES256');
+  await rejects(t, call(jwa('ES256').sign, 'x', rsaPrivateKey), 'RSA key under ES256');
+
+  const sig384 = jwa('ES384').sign('x', ecdsaPrivateKey['384']);
+  await rejects(t, call(jwa('ES256').verify, 'x', sig384, ecdsaPublicKey['384']), 'P-384 sig under ES256');
+  await rejects(t, call(jwa('ES256').verify, 'x', '', ecdsaPublicKey['256']), 'empty ES256 sig');
+  t.end();
+});
+
+if (SUPPORTS_KEY_OBJECTS) {
+  test('callback signing, verifying (w/ KeyObject)', async function (t) {
+    const algo = jwa('ES256');
+    const sig = await call(algo.sign, 'x', crypto.createPrivateKey(ecdsaPrivateKey['256']));
+    t.ok(await call(algo.verify, 'x', sig, crypto.createPublicKey(ecdsaPublicKey['256'])));
+    t.end();
+  });
+}
