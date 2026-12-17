@@ -3,7 +3,7 @@ var crypto = require('crypto');
 var formatEcdsa = require('ecdsa-sig-formatter');
 var util = require('util');
 
-var MSG_INVALID_ALGORITHM = '"%s" is not a valid algorithm.\n  Supported algorithms are:\n  "HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512" and "none".'
+var MSG_INVALID_ALGORITHM = '"%s" is not a valid algorithm.\n  Supported algorithms are:\n  "HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87" and "none".'
 var MSG_INVALID_SECRET = 'secret must be a string or buffer';
 var MSG_INVALID_VERIFIER_KEY = 'key must be a string or a buffer';
 var MSG_INVALID_SIGNER_KEY = 'key must be a string, a buffer or an object';
@@ -241,6 +241,52 @@ function createECDSAVerifer(bits) {
   };
 }
 
+// ML-DSA (FIPS 204) as registered for JOSE by RFC 9964. ML-DSA signs the message
+// itself, with no separate digest, so crypto.sign and crypto.verify get a null
+// algorithm. Needs a Node.js version with ML-DSA keys (24.6 and later).
+var MSG_NO_ML_DSA = '"%s" needs a Node.js version with ML-DSA support (24.6 or later).';
+var MSG_ML_DSA_KEY = '"%s" needs an %s key, got %s.';
+
+function toMlDsaKey(key, variant, alg, isPrivate) {
+  var keyObject;
+  if (typeof key === 'object' && key !== null && typeof key.asymmetricKeyType === 'string') {
+    keyObject = key;
+  } else {
+    keyObject = isPrivate ? crypto.createPrivateKey(key) : crypto.createPublicKey(key);
+  }
+  // The key must be of exactly this variant: a key of another type must never
+  // be accepted for an ML-DSA algorithm, nor an ML-DSA key for another one.
+  if (keyObject.asymmetricKeyType !== variant) {
+    throw typeError(MSG_ML_DSA_KEY, alg, variant, keyObject.asymmetricKeyType || 'a ' + keyObject.type + ' key');
+  }
+  if (isPrivate && keyObject.type !== 'private') {
+    throw typeError(MSG_ML_DSA_KEY, alg, 'ML-DSA private', keyObject.type);
+  }
+  return keyObject;
+}
+
+function createMlDsaSigner(level) {
+  var alg = 'ML-DSA-' + level, variant = 'ml-dsa-' + level;
+  return function sign(thing, privateKey) {
+    if (!supportsOneShotSign) throw typeError(MSG_NO_ML_DSA, alg);
+    checkIsPrivateKey(privateKey);
+    var key = toMlDsaKey(privateKey, variant, alg, true);
+    thing = normalizeInput(thing);
+    return fromBase64(crypto.sign(null, Buffer.from(thing), key).toString('base64'));
+  }
+}
+
+function createMlDsaVerifier(level) {
+  var alg = 'ML-DSA-' + level, variant = 'ml-dsa-' + level;
+  return function verify(thing, signature, publicKey) {
+    if (!supportsOneShotSign) throw typeError(MSG_NO_ML_DSA, alg);
+    checkIsPublicKey(publicKey);
+    var key = toMlDsaKey(publicKey, variant, alg, false);
+    thing = normalizeInput(thing);
+    return crypto.verify(null, Buffer.from(thing), key, Buffer.from(toBase64(signature), 'base64'));
+  }
+}
+
 function createNoneSigner() {
   return function sign() {
     return '';
@@ -267,6 +313,13 @@ module.exports = function jwa(algorithm) {
     ps: createPSSKeyVerifier,
     es: createECDSAVerifer,
     none: createNoneVerifier,
+  }
+  var mlDsa = /^ML-DSA-(44|65|87)$/.exec(algorithm);
+  if (mlDsa) {
+    return {
+      sign: createMlDsaSigner(mlDsa[1]),
+      verify: createMlDsaVerifier(mlDsa[1]),
+    }
   }
   var match = algorithm.match(/^(RS|PS|ES|HS)(256|384|512)$|^(none)$/);
   if (!match)
